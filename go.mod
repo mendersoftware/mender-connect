@@ -1,6 +1,6 @@
 module github.com/mendersoftware/mender-connect
 
-go 1.22
+go 1.23
 
 replace github.com/urfave/cli/v2 => github.com/mendersoftware/cli/v2 v2.1.1
 
@@ -11,7 +11,7 @@ require (
 	github.com/mendersoftware/go-lib-micro v0.0.0-20260924120548-79a6e6f20ef9
 	github.com/pkg/errors v0.9.1
 	github.com/satori/go.uuid v1.2.0
-	github.com/sirupsen/logrus v1.9.4
+	github.com/sirupsen/logrus v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli/v2 v2.27.7
 	github.com/vmihailenco/msgpack/v5 v5.4.1
