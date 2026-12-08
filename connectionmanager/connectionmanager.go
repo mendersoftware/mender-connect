@@ -61,6 +61,10 @@ var handlersByTypeMutex = &sync.Mutex{}
 var handlersByType = map[ws.ProtoType]*ProtocolHandler{}
 var DefaultPingWait = time.Minute
 
+// ConnectTimeout bounds the websocket handshake with the server. The default
+// is the handshake timeout of the websocket library's default dialer.
+var ConnectTimeout = 45 * time.Second
+
 func GetWriteTimeout() time.Duration {
 	return writeWait
 }
@@ -95,7 +99,7 @@ func connect(
 		log.Errorf("error in WaitForBackoff: %s", err)
 		return err
 	}
-	c, err = connection.NewConnection(u, token, writeWait, maxMessageSize, DefaultPingWait)
+	c, err = dial(ctx, proto, u, token)
 	if err != nil || c == nil {
 		if err == nil {
 			err = errors.New(
@@ -125,6 +129,35 @@ func connect(
 	}
 
 	return nil
+}
+
+// dial opens the websocket, giving up early if CancelReconnection is called
+// for proto while the handshake is in progress.
+func dial(
+	ctx context.Context,
+	proto ws.ProtoType,
+	u url.URL,
+	token string,
+) (*connection.Connection, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancelChan := cancelReconnectChan[proto]
+	dialDone := make(chan struct{})
+	defer close(dialDone)
+	go func() {
+		select {
+		case <-cancelChan:
+			log.Debug("connectionmanager: reconnection cancelled during handshake")
+			cancel()
+		case <-dialDone:
+		}
+	}()
+	return connection.NewConnectionContext(
+		ctx, u, token, ConnectTimeout, writeWait, maxMessageSize, DefaultPingWait,
+	)
 }
 
 func Connect(

@@ -15,6 +15,8 @@
 package connection
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -48,14 +50,73 @@ func NewConnection(u url.URL,
 	writeWait time.Duration,
 	maxMessageSize int64,
 	defaultPingWait time.Duration) (*Connection, error) {
+	return NewConnectionContext(
+		context.Background(),
+		u,
+		token,
+		websocket.DefaultDialer.HandshakeTimeout,
+		writeWait,
+		maxMessageSize,
+		defaultPingWait,
+	)
+}
+
+// NewConnectionContext is like NewConnection, but the connection attempt is
+// aborted when ctx is done or when the websocket handshake (TCP connect plus
+// HTTP upgrade) has not completed within handshakeTimeout. A zero
+// handshakeTimeout disables the timeout.
+func NewConnectionContext(ctx context.Context,
+	u url.URL,
+	token string,
+	handshakeTimeout time.Duration,
+	writeWait time.Duration,
+	maxMessageSize int64,
+	defaultPingWait time.Duration) (*Connection, error) {
 
 	var ws *websocket.Conn
 	dialer := *websocket.DefaultDialer
+	dialer.HandshakeTimeout = handshakeTimeout
+
+	// The dialer only turns ctx's deadline into a socket deadline, so a
+	// cancelled ctx would not interrupt waiting for the handshake response.
+	var (
+		netConnMutex sync.Mutex
+		netConn      net.Conn
+	)
+	netDialer := &net.Dialer{}
+	dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := netDialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		netConnMutex.Lock()
+		defer netConnMutex.Unlock()
+		if err := ctx.Err(); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		netConn = conn
+		return conn, nil
+	}
+	stopAbort := context.AfterFunc(ctx, func() {
+		netConnMutex.Lock()
+		defer netConnMutex.Unlock()
+		if netConn != nil {
+			_ = netConn.SetDeadline(time.Unix(1, 0))
+		}
+	})
 
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+token)
-	ws, rsp, err := dialer.Dial(u.String(), headers)
+	ws, rsp, err := dialer.DialContext(ctx, u.String(), headers)
+	if !stopAbort() && err == nil {
+		ws.Close()
+		err = ctx.Err()
+	}
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 	defer rsp.Body.Close()

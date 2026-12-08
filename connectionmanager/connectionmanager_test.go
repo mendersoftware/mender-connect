@@ -17,6 +17,7 @@ package connectionmanager
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -147,6 +148,79 @@ func TestConnectFailed(t *testing.T) {
 	err := Connect(ws.ProtoTypeShell, "wrong-url", "/ws", "token", ctx)
 	assert.NotNil(t, err)
 	a = old
+}
+
+func TestConnectWithoutContext(t *testing.T) {
+	old := a
+	a = &expBackoff{
+		attempts:     0,
+		maxBackoff:   120 * time.Second,
+		smallestUnit: time.Second,
+	}
+	defer func() { a = old }()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	assert.NoError(t, err)
+	addr := l.Addr().String()
+	l.Close()
+
+	err = connect(ws.ProtoTypeShell, "http://"+addr, "/ws", "token", nil)
+	var opErr *net.OpError
+	assert.ErrorAs(t, err, &opErr)
+}
+
+func TestCancelReconnectionDuringHandshake(t *testing.T) {
+	old := a
+	a = &expBackoff{
+		attempts:     0,
+		maxBackoff:   120 * time.Second,
+		smallestUnit: time.Second,
+	}
+	defer func() { a = old }()
+
+	// Accepts connections but never answers, like the Mender client proxy
+	// while it is still connecting to the server.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	assert.NoError(t, err)
+	conns := make(chan net.Conn, 4)
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conns <- conn
+		}
+	}()
+	defer func() {
+		l.Close()
+		for {
+			select {
+			case conn := <-conns:
+				conn.Close()
+			default:
+				return
+			}
+		}
+	}()
+
+	connectErr := make(chan error, 1)
+	go func() {
+		connectErr <- Reconnect(ws.ProtoTypeShell,
+			"http://"+l.Addr().String(), "/ws", "token", context.Background())
+	}()
+
+	assert.Eventually(t, func() bool {
+		return IsReconnecting(ws.ProtoTypeShell)
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.True(t, CancelReconnection(ws.ProtoTypeShell))
+
+	select {
+	case err := <-connectErr:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Reconnect did not return after CancelReconnection")
+	}
 }
 
 func TestCloseFailed(t *testing.T) {
