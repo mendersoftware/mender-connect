@@ -129,6 +129,7 @@ func validateConfiguration(t *testing.T, actual *MenderShellConfig) {
 			MaxPerUser:      4,
 		},
 		ReconnectIntervalSeconds: DefaultReconnectIntervalsSeconds,
+		ConnectTimeoutSeconds:    DefaultConnectTimeoutSeconds,
 		Limits: Limits{
 			Enabled: false,
 			FileTransfer: FileTransferLimits{
@@ -528,4 +529,37 @@ func TestConfigurationNonDefaultSessionExpirationSettings(t *testing.T) {
 	assert.Equal(t, true, config.Sessions.StopExpired)
 	assert.Equal(t, uint32(50), config.Sessions.ExpireAfter)
 	assert.Equal(t, uint32(0), config.Sessions.ExpireAfterIdle)
+}
+
+func TestConfigurationConnectTimeout(t *testing.T) {
+	testCases := map[string]struct {
+		configJSON string
+		expected   int
+	}{
+		"default": {
+			configJSON: `{"ShellCommand": "/bin/bash"}`,
+			expected:   DefaultConnectTimeoutSeconds,
+		},
+		"configured": {
+			configJSON: `{"ShellCommand": "/bin/bash", "ConnectTimeoutSeconds": 300}`,
+			expected:   300,
+		},
+		"negative": {
+			configJSON: `{"ShellCommand": "/bin/bash", "ConnectTimeoutSeconds": -1}`,
+			expected:   DefaultConnectTimeoutSeconds,
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			configPath := path.Join(t.TempDir(), "mender-connect.conf")
+			assert.NoError(t, os.WriteFile(configPath, []byte(tc.configJSON), 0600))
+
+			config, err := LoadConfig(configPath, "")
+			assert.NoError(t, err)
+			assert.NotNil(t, config)
+			config.Validate()
+
+			assert.Equal(t, tc.expected, config.ConnectTimeoutSeconds)
+		})
+	}
 }

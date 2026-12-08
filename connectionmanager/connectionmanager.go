@@ -17,6 +17,7 @@ package connectionmanager
 import (
 	"context"
 	"errors"
+	"net"
 	"net/url"
 	"sync"
 	"time"
@@ -61,6 +62,13 @@ var handlersByTypeMutex = &sync.Mutex{}
 var handlersByType = map[ws.ProtoType]*ProtocolHandler{}
 var DefaultPingWait = time.Minute
 
+// ConnectTimeout bounds the websocket handshake with the server. The Mender
+// client proxy only answers the handshake once its own connection to the
+// server is up, so this must exceed the time the proxy may need for that:
+// with IPv6 configured but not routed, the proxy waits for the OS TCP connect
+// timeout (about 127 s on Linux) before it falls back to IPv4.
+var ConnectTimeout = 3 * time.Minute
+
 func GetWriteTimeout() time.Duration {
 	return writeWait
 }
@@ -95,7 +103,7 @@ func connect(
 		log.Errorf("error in WaitForBackoff: %s", err)
 		return err
 	}
-	c, err = connection.NewConnection(u, token, writeWait, maxMessageSize, DefaultPingWait)
+	c, err = dial(ctx, proto, u, token)
 	if err != nil || c == nil {
 		if err == nil {
 			err = errors.New(
@@ -106,6 +114,13 @@ func connect(
 		log.Errorf("connection manager failed to connect to %s%s: %s; "+
 			"len(token)=%d", serverUrl, connectUrl,
 			err.Error(), len(token))
+		if isTimeout(err) && isLoopback(parsedUrl.Hostname()) {
+			log.Warnf("the Mender client proxy at %s did not complete the websocket "+
+				"handshake within %s; it may be stalled connecting to the server, "+
+				"for example when IPv6 is configured but not routed. Check the "+
+				"mender-authd logs, or raise ConnectTimeoutSeconds",
+				parsedUrl.Host, ConnectTimeout)
+		}
 		return err
 	}
 
@@ -125,6 +140,49 @@ func connect(
 	}
 
 	return nil
+}
+
+// dial opens the websocket, giving up early if CancelReconnection is called
+// for proto while the handshake is in progress.
+func dial(
+	ctx context.Context,
+	proto ws.ProtoType,
+	u url.URL,
+	token string,
+) (*connection.Connection, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancelChan := cancelReconnectChan[proto]
+	dialDone := make(chan struct{})
+	defer close(dialDone)
+	go func() {
+		select {
+		case <-cancelChan:
+			log.Debug("connectionmanager: reconnection cancelled during handshake")
+			cancel()
+		case <-dialDone:
+		}
+	}()
+	return connection.NewConnectionContext(
+		ctx, u, token, ConnectTimeout, writeWait, maxMessageSize, DefaultPingWait,
+	)
+}
+
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout())
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func Connect(

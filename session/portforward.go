@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,12 @@ const (
 	portForwardBuffSize          = 4096
 	portForwardConnectionTimeout = time.Second * 600
 )
+
+// portForwardDialTimeout bounds connecting to the port-forward target. The
+// session handles its messages sequentially and the router hands messages
+// over unbuffered, so an unreachable target (e.g. a black-holed IPv6 address)
+// would otherwise stall message routing for the OS TCP connect timeout.
+var portForwardDialTimeout = 30 * time.Second
 
 var (
 	errPortForwardInvalidMessage = errors.New(
@@ -67,7 +74,12 @@ func (f *MenderPortForwarder) Connect(protocol string, host string, portNumber u
 	)
 
 	if protocol == wspf.PortForwardProtocolTCP || protocol == wspf.PortForwardProtocolUDP {
-		conn, err := net.Dial(protocol, host+":"+strconv.Itoa(int(portNumber)))
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+		conn, err := net.DialTimeout(
+			protocol,
+			net.JoinHostPort(host, strconv.Itoa(int(portNumber))),
+			portForwardDialTimeout,
+		)
 		if err != nil {
 			return err
 		}

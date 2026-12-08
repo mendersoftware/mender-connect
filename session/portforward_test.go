@@ -39,6 +39,47 @@ func getFreeTCPPort() int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
+func TestPortForwarderConnectIPv6Literal(t *testing.T) {
+	listener, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback not available: %s", err)
+	}
+	defer listener.Close()
+	port := uint16(listener.Addr().(*net.TCPAddr).Port)
+
+	for _, host := range []string{"::1", "[::1]"} {
+		t.Run(host, func(t *testing.T) {
+			f := &MenderPortForwarder{
+				proto:          ws.ProtoTypePortForward,
+				ResponseWriter: new(testWriter),
+				mutexAck:       &sync.Mutex{},
+			}
+			err := f.Connect(wspf.PortForwardProtocolTCP, host, port)
+			if assert.NoError(t, err) {
+				f.Close(false)
+			}
+		})
+	}
+}
+
+func TestPortForwarderConnectTimeout(t *testing.T) {
+	old := portForwardDialTimeout
+	portForwardDialTimeout = 200 * time.Millisecond
+	defer func() { portForwardDialTimeout = old }()
+
+	f := &MenderPortForwarder{
+		proto:          ws.ProtoTypePortForward,
+		ResponseWriter: new(testWriter),
+		mutexAck:       &sync.Mutex{},
+	}
+	start := time.Now()
+	// TEST-NET-1 (RFC 5737): never routed, so the connect either fails or
+	// times out.
+	err := f.Connect(wspf.PortForwardProtocolTCP, "192.0.2.1", 9)
+	assert.Error(t, err)
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
 func TestPortForwardHandler(t *testing.T) {
 	handler := PortForward()()
 

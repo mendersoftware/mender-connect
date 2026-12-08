@@ -128,6 +128,9 @@ type MenderShellConfigFromFile struct {
 	Limits Limits `json:"Limits"`
 	// Reconnect interval
 	ReconnectIntervalSeconds int
+	// Maximum time for the websocket handshake with the server through the
+	// Mender client proxy, including the proxy's own connection to the server
+	ConnectTimeoutSeconds int
 	// FileTransfer config
 	FileTransfer FileTransferConfig
 	// PortForward config
@@ -293,6 +296,10 @@ func (c *MenderShellConfig) applyDefaults() error {
 
 	if c.ReconnectIntervalSeconds == 0 {
 		c.ReconnectIntervalSeconds = DefaultReconnectIntervalsSeconds
+	}
+
+	if c.ConnectTimeoutSeconds <= 0 {
+		c.ConnectTimeoutSeconds = DefaultConnectTimeoutSeconds
 	}
 
 	// permit by default, probably will be changed after integration test is modified
