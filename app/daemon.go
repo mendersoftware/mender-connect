@@ -144,6 +144,10 @@ func NewDaemon(conf *config.MenderShellConfig) *MenderShellDaemon {
 	if conf.Sessions.MaxPerUser > 0 {
 		session.MaxUserSessions = int(conf.Sessions.MaxPerUser)
 	}
+	if conf.ConnectTimeoutSeconds > 0 {
+		connectionmanager.ConnectTimeout =
+			time.Duration(conf.ConnectTimeoutSeconds) * time.Second
+	}
 	return &daemon
 }
 

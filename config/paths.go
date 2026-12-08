@@ -41,6 +41,7 @@ var (
 
 	MaxReconnectAttempts             = uint(10)
 	DefaultReconnectIntervalsSeconds = 5
+	DefaultConnectTimeoutSeconds     = 180
 	MessageWriteTimeout              = 2 * time.Second
 	MaxShellsSpawned                 = uint(16)
 

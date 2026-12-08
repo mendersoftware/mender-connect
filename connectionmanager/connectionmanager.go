@@ -17,6 +17,7 @@ package connectionmanager
 import (
 	"context"
 	"errors"
+	"net"
 	"net/url"
 	"sync"
 	"time"
@@ -61,9 +62,12 @@ var handlersByTypeMutex = &sync.Mutex{}
 var handlersByType = map[ws.ProtoType]*ProtocolHandler{}
 var DefaultPingWait = time.Minute
 
-// ConnectTimeout bounds the websocket handshake with the server. The default
-// is the handshake timeout of the websocket library's default dialer.
-var ConnectTimeout = 45 * time.Second
+// ConnectTimeout bounds the websocket handshake with the server. The Mender
+// client proxy only answers the handshake once its own connection to the
+// server is up, so this must exceed the time the proxy may need for that:
+// with IPv6 configured but not routed, the proxy waits for the OS TCP connect
+// timeout (about 127 s on Linux) before it falls back to IPv4.
+var ConnectTimeout = 3 * time.Minute
 
 func GetWriteTimeout() time.Duration {
 	return writeWait
@@ -110,6 +114,13 @@ func connect(
 		log.Errorf("connection manager failed to connect to %s%s: %s; "+
 			"len(token)=%d", serverUrl, connectUrl,
 			err.Error(), len(token))
+		if isTimeout(err) && isLoopback(parsedUrl.Hostname()) {
+			log.Warnf("the Mender client proxy at %s did not complete the websocket "+
+				"handshake within %s; it may be stalled connecting to the server, "+
+				"for example when IPv6 is configured but not routed. Check the "+
+				"mender-authd logs, or raise ConnectTimeoutSeconds",
+				parsedUrl.Host, ConnectTimeout)
+		}
 		return err
 	}
 
@@ -158,6 +169,20 @@ func dial(
 	return connection.NewConnectionContext(
 		ctx, u, token, ConnectTimeout, writeWait, maxMessageSize, DefaultPingWait,
 	)
+}
+
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout())
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func Connect(

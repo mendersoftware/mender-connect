@@ -15,15 +15,19 @@
 package connectionmanager
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/mendersoftware/go-lib-micro/ws"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -221,6 +225,69 @@ func TestCancelReconnectionDuringHandshake(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Reconnect did not return after CancelReconnection")
 	}
+}
+
+func TestIsTimeout(t *testing.T) {
+	assert.True(t, isTimeout(context.DeadlineExceeded))
+	assert.True(t, isTimeout(&net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}))
+	assert.False(t, isTimeout(context.Canceled))
+	assert.False(t, isTimeout(errors.New("connection refused")))
+}
+
+func TestIsLoopback(t *testing.T) {
+	assert.True(t, isLoopback("localhost"))
+	assert.True(t, isLoopback("127.0.0.1"))
+	assert.True(t, isLoopback("::1"))
+	assert.False(t, isLoopback("eu.hosted.mender.io"))
+	assert.False(t, isLoopback("2603:1020:203:6::130"))
+}
+
+func TestConnectTimeoutWarnsAboutStalledProxy(t *testing.T) {
+	oldBackoff := a
+	a = &expBackoff{
+		attempts:     0,
+		maxBackoff:   120 * time.Second,
+		smallestUnit: time.Second,
+	}
+	oldTimeout := ConnectTimeout
+	ConnectTimeout = 200 * time.Millisecond
+	defer func() {
+		a = oldBackoff
+		ConnectTimeout = oldTimeout
+	}()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	assert.NoError(t, err)
+	conns := make(chan net.Conn, 4)
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conns <- conn
+		}
+	}()
+	defer func() {
+		l.Close()
+		for {
+			select {
+			case conn := <-conns:
+				conn.Close()
+			default:
+				return
+			}
+		}
+	}()
+
+	var logs bytes.Buffer
+	logrus.SetOutput(&logs)
+	err = connect(ws.ProtoTypeShell, "http://"+l.Addr().String(), "/ws", "token",
+		context.Background())
+	logrus.SetOutput(os.Stderr)
+
+	assert.True(t, isTimeout(err))
+	assert.Contains(t, logs.String(), "did not complete the websocket handshake within 200ms")
 }
 
 func TestCloseFailed(t *testing.T) {

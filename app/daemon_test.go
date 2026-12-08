@@ -243,6 +243,21 @@ func newShellStopByUserId(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func TestNewDaemonConnectTimeout(t *testing.T) {
+	old := connectionmanager.ConnectTimeout
+	defer func() { connectionmanager.ConnectTimeout = old }()
+
+	NewDaemon(&config.MenderShellConfig{
+		MenderShellConfigFromFile: config.MenderShellConfigFromFile{
+			ConnectTimeoutSeconds: 7,
+		},
+	})
+	assert.Equal(t, 7*time.Second, connectionmanager.ConnectTimeout)
+
+	NewDaemon(&config.MenderShellConfig{})
+	assert.Equal(t, 7*time.Second, connectionmanager.ConnectTimeout)
+}
+
 func TestMenderShellStopByUserId(t *testing.T) {
 	currentUser, err := user.Current()
 	if err != nil {
